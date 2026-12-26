@@ -11,7 +11,7 @@ import { WebSocketServer } from "ws";
 import { User, Ball, Prediction, ChatMessage } from "./models.js";
 import { auth, adminOnly, signToken } from "./auth.js";
 import { moderate, answerFromFacts } from "./ai.js";
-import { createNextBall, startSimulator } from "./simulator.js";
+import { createNextBall, startSimulator, summarizeInnings } from "./simulator.js";
 
 export const app = express();
 export const server = http.createServer(app);
@@ -115,10 +115,19 @@ app.post("/api/auth/login", async (req,res) => {
 });
 
 app.get("/api/matches", async (_req,res) => {
-  const balls = await Ball.find({ matchId:"demo" }).sort({seq:1}).lean();
-  const legal = balls.filter(b=>b.legal).length;
-  const score = balls.reduce((s,b)=>({runs:s.runs+b.runs,wickets:s.wickets+(b.wicket?1:0)}),{runs:0,wickets:0});
-  res.json([{ id:"demo", title:"India vs World XI", status:"LIVE", innings:1, ...score, overs:`${Math.floor(legal/6)}.${legal%6}`, runRate:legal ? +(score.runs/(legal/6)).toFixed(2) : 0 }]);
+  const balls = await Ball.find({ matchId:"demo", innings:1 }).sort({seq:1}).lean();
+  const score = summarizeInnings(balls);
+  res.json([{
+    id:"demo",
+    title:"India vs World XI",
+    status:score.complete ? "COMPLETE" : "LIVE",
+    innings:1,
+    runs:score.runs,
+    wickets:score.wickets,
+    overs:score.overs,
+    legal:score.legal,
+    runRate:score.runRate
+  }]);
 });
 app.get("/api/matches/:id/balls", async (req,res) => {
   const since = Math.max(0, Number(req.query.since) || 0);

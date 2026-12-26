@@ -12,13 +12,45 @@ const outcomes = [
   { runs:0, batterRuns:0, legal:true, wicket:true }
 ];
 
+const matchLocks = new Map();
+
+export function summarizeInnings(balls) {
+  const runs = balls.reduce((total, ball) => total + ball.runs, 0);
+  const wickets = balls.reduce((total, ball) => total + (ball.wicket ? 1 : 0), 0);
+  const legal = balls.reduce((total, ball) => total + (ball.legal ? 1 : 0), 0);
+  return {
+    runs,
+    wickets,
+    legal,
+    overs: `${Math.floor(legal / 6)}.${legal % 6}`,
+    runRate: legal ? +(runs / (legal / 6)).toFixed(2) : 0,
+    complete: legal >= 120 || wickets >= 10
+  };
+}
+
 export async function createNextBall(matchId = "demo") {
+  const previous = matchLocks.get(matchId) || Promise.resolve();
+  let release;
+  const turn = new Promise(resolve => { release = resolve; });
+  const queued = previous.then(() => turn);
+  matchLocks.set(matchId, queued);
+  await previous;
+  try {
+    return await createNextBallLocked(matchId);
+  } finally {
+    release();
+    if (matchLocks.get(matchId) === queued) matchLocks.delete(matchId);
+  }
+}
+
+async function createNextBallLocked(matchId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const last = await Ball.findOne({ matchId }).sort({ seq: -1 }).lean();
     const seq = (last?.seq || 0) + 1;
     const legalCount = await Ball.countDocuments({ matchId, innings: 1, legal: true });
+    const wickets = await Ball.countDocuments({ matchId, innings: 1, wicket: true });
 
-    if (legalCount >= 120) return null;
+    if (legalCount >= 120 || wickets >= 10) return null;
 
     const over = Math.floor(legalCount / 6);
     const ball = (legalCount % 6) + 1;

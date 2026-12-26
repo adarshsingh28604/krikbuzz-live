@@ -10,7 +10,7 @@ process.env.CLIENT_ORIGIN = "http://localhost:5173";
 
 const { app, server, startServer } = await import("../src/index.js");
 const { User, Ball, Prediction, ChatMessage } = await import("../src/models.js");
-const { createNextBall } = await import("../src/simulator.js");
+const { createNextBall, summarizeInnings } = await import("../src/simulator.js");
 
 test("API auth, live balls, predictions, chat and Socket.IO replay", async (t) => {
   const mongoUri = "mongodb://127.0.0.1:27017/krikbuzz_integration";
@@ -121,5 +121,65 @@ test("API auth, live balls, predictions, chat and Socket.IO replay", async (t) =
     bowler: "Test Bowler"
   })));
   assert.equal(await createNextBall("demo"), null);
+
+  const withRandom = async (value, operation) => {
+    const originalRandom = Math.random;
+    Math.random = () => value;
+    try {
+      return await operation();
+    } finally {
+      Math.random = originalRandom;
+    }
+  };
+  const createFixtureBalls = (matchId, count, wicketCount = 0) => Ball.insertMany(
+    Array.from({ length: count }, (_, index) => ({
+      matchId,
+      seq: index + 1,
+      innings: 1,
+      over: Math.floor(index / 6),
+      ball: (index % 6) + 1,
+      legal: true,
+      wicket: index < wicketCount,
+      batter: "Test Batter",
+      bowler: "Test Bowler"
+    }))
+  );
+
+  await createFixtureBalls("boundary-120", 119, 9);
+  const finalDeliveries = await withRandom(0, () =>
+    Promise.all([createNextBall("boundary-120"), createNextBall("boundary-120")])
+  );
+  assert.equal(finalDeliveries.filter(Boolean).length, 1);
+  const completedBalls = await Ball.find({ matchId:"boundary-120", innings:1 }).sort({seq:1}).lean();
+  const completedScore = summarizeInnings(completedBalls);
+  assert.equal(completedScore.legal, 120);
+  assert.equal(completedScore.wickets, 9);
+  assert.equal(completedScore.overs, "20.0");
+  assert.equal(completedScore.complete, true);
+  assert.equal(await createNextBall("boundary-120"), null);
+
+  await createFixtureBalls("boundary-10-wickets", 9, 9);
+  const tenthWicket = await withRandom(8 / 9, () => createNextBall("boundary-10-wickets"));
+  assert.equal(tenthWicket.wicket, true);
+  assert.equal(await Ball.countDocuments({ matchId:"boundary-10-wickets", innings:1, wicket:true }), 10);
+  assert.equal(await createNextBall("boundary-10-wickets"), null);
+
+  await createFixtureBalls("boundary-over-notation", 5);
+  const wide = await withRandom(6 / 9, () => createNextBall("boundary-over-notation"));
+  const sixthLegal = await withRandom(0, () => createNextBall("boundary-over-notation"));
+  const nextOver = await withRandom(0, () => createNextBall("boundary-over-notation"));
+  assert.deepEqual(
+    [wide.over, wide.ball, wide.legal, sixthLegal.over, sixthLegal.ball, nextOver.over, nextOver.ball],
+    [0, 6, false, 0, 6, 1, 1]
+  );
+  const overScore = summarizeInnings(await Ball.find({ matchId:"boundary-over-notation", innings:1 }).lean());
+  assert.equal(overScore.legal, 7);
+  assert.equal(overScore.overs, "1.1");
+  assert.equal(overScore.runRate, 0.86);
+
+  await Promise.all([
+    Ball.deleteMany({ matchId: { $in:["boundary-120", "boundary-10-wickets", "boundary-over-notation"] } }),
+    Prediction.deleteMany({ matchId: { $in:["boundary-120", "boundary-10-wickets", "boundary-over-notation"] } })
+  ]);
   await Prediction.deleteMany({});
 });
